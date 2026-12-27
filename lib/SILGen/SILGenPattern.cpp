@@ -4114,9 +4114,30 @@ void SILGenFunction::emitCatchDispatch(DoCatchStmt *S, ManagedValue exn,
     } else {
       B.emitBlock(failureBB);
 
-      // We may create temporaries while bridging from typed to untyped throws.
-      FullExpr throwScope(Cleanups, CleanupLocation(S));
-      emitThrow(S, exn);
+      // Sema also accepts a cast it knows to succeed as a catch-all, e.g.
+      // 'catch let e as E' when the body throws 'E', and then doesn't check that
+      // the error can be thrown out of this statement. We still emit the pattern
+      // as a conditional cast, and it can fail at run time: a cast to a protocol
+      // does so when the conformance is isolated to another actor. Rethrow the
+      // error if the destination takes it as it is or as 'any Error'. Otherwise
+      // the enclosing context may throw an unrelated type, so trap.
+      auto errorType = exn.getType().getObjectType();
+      auto destErrorType = errorType;
+      if (auto destAddr = ThrowDest.getThrownError().IndirectErrorResult)
+        destErrorType = destAddr->getType().getObjectType();
+      else if (!ThrowDest.getBlock()->getArguments().empty())
+        destErrorType =
+            ThrowDest.getBlock()->getArgument(0)->getType().getObjectType();
+
+      if (S->isSyntacticallyExhaustive() && destErrorType != errorType &&
+          destErrorType != SILType::getExceptionType(getASTContext())) {
+        B.createUnconditionalFail(S, "exhaustive catch did not match");
+        B.createUnreachable(S);
+      } else {
+        // We may create temporaries while bridging from typed to untyped throws.
+        FullExpr throwScope(Cleanups, CleanupLocation(S));
+        emitThrow(S, exn);
+      }
       ASSERT(!B.hasValidInsertionPoint());
     }
   }
