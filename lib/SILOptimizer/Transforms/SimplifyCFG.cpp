@@ -530,6 +530,11 @@ bool SimplifyCFG::simplifyThreadedTerminators() {
           SILBuilderWithScope(SEI).createBranch(SEI->getLoc(), LiveBlock);
         }
         SEI->eraseFromParent();
+        // Don't leave an unused enum behind. It can be owned even if it has no
+        // payload to destroy (a case of a noncopyable enum), and then nothing
+        // would consume it anymore.
+        if (EI->use_empty())
+          EI->eraseFromParent();
         HaveChangedCFG = true;
       }
       continue;
