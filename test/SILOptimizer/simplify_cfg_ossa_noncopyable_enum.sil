@@ -1,0 +1,118 @@
+// RUN: %target-sil-opt -sil-print-types -enable-sil-verify-all %s -simplify-cfg | %FileCheck %s
+
+// REQUIRES: swift_in_compiler
+
+sil_stage canonical
+
+import Builtin
+import Swift
+
+class Klass {}
+
+struct Resource : ~Copyable {
+  var k: Klass
+}
+
+enum MO : ~Copyable {
+  case empty
+  case number(Int)
+  case resource(Resource)
+}
+
+sil @use : $@convention(thin) () -> ()
+sil @useInt : $@convention(thin) (Int) -> ()
+sil @useResource : $@convention(thin) (@guaranteed Resource) -> ()
+
+// The second switch_enum is dominated by the `empty` case of the first one. The
+// enum which is created for it is owned. It must not be left behind unconsumed.
+
+// CHECK-LABEL: sil [ossa] @dominated_switch_of_case_without_payload :
+// CHECK:         switch_enum
+// CHECK-NOT:     enum $MO
+// CHECK-NOT:     switch_enum
+// CHECK:       } // end sil function 'dominated_switch_of_case_without_payload'
+sil [ossa] @dominated_switch_of_case_without_payload : $@convention(thin) (@guaranteed MO, Builtin.Int1) -> () {
+bb0(%0 : @guaranteed $MO, %1 : $Builtin.Int1):
+  switch_enum %0 : $MO, case #MO.empty!enumelt: bb1, case #MO.number!enumelt: bb8, case #MO.resource!enumelt: bb9
+
+bb1:
+  cond_br %1, bb2, bb3
+
+bb2:
+  %4 = function_ref @use : $@convention(thin) () -> ()
+  %5 = apply %4() : $@convention(thin) () -> ()
+  br bb4
+
+bb3:
+  br bb4
+
+bb4:
+  switch_enum %0 : $MO, case #MO.empty!enumelt: bb5, case #MO.number!enumelt: bb6, case #MO.resource!enumelt: bb7
+
+bb5:
+  %9 = function_ref @use : $@convention(thin) () -> ()
+  %10 = apply %9() : $@convention(thin) () -> ()
+  br bb10
+
+bb6(%12 : $Int):
+  br bb10
+
+bb7(%14 : @guaranteed $Resource):
+  br bb10
+
+bb8(%16 : $Int):
+  br bb10
+
+bb9(%18 : @guaranteed $Resource):
+  br bb10
+
+bb10:
+  %20 = tuple ()
+  return %20 : $()
+}
+
+// The same with a trivial payload, which the second switch_enum passes on.
+
+// CHECK-LABEL: sil [ossa] @dominated_switch_of_case_with_trivial_payload :
+// CHECK:         switch_enum
+// CHECK-NOT:     switch_enum
+// CHECK:       } // end sil function 'dominated_switch_of_case_with_trivial_payload'
+sil [ossa] @dominated_switch_of_case_with_trivial_payload : $@convention(thin) (@guaranteed MO, Builtin.Int1) -> () {
+bb0(%0 : @guaranteed $MO, %1 : $Builtin.Int1):
+  switch_enum %0 : $MO, case #MO.number!enumelt: bb1, case #MO.empty!enumelt: bb8, case #MO.resource!enumelt: bb9
+
+bb1(%3 : $Int):
+  cond_br %1, bb2, bb3
+
+bb2:
+  %5 = function_ref @use : $@convention(thin) () -> ()
+  %6 = apply %5() : $@convention(thin) () -> ()
+  br bb4
+
+bb3:
+  br bb4
+
+bb4:
+  switch_enum %0 : $MO, case #MO.empty!enumelt: bb5, case #MO.number!enumelt: bb6, case #MO.resource!enumelt: bb7
+
+bb5:
+  br bb10
+
+bb6(%11 : $Int):
+  %12 = function_ref @useInt : $@convention(thin) (Int) -> ()
+  %13 = apply %12(%11) : $@convention(thin) (Int) -> ()
+  br bb10
+
+bb7(%15 : @guaranteed $Resource):
+  br bb10
+
+bb8:
+  br bb10
+
+bb9(%18 : @guaranteed $Resource):
+  br bb10
+
+bb10:
+  %20 = tuple ()
+  return %20 : $()
+}
