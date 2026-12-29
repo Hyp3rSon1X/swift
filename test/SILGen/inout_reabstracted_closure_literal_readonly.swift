@@ -78,13 +78,12 @@ func localFuncWrite(_ stored: inout () -> Int, _ newValue: @escaping () -> Int) 
   }
 }
 
-// Uses inside a nested closure are conservatively treated as mutations even
-// when they only read.
+// Reads inside a nested closure are reads too.
 //
 // CHECK-LABEL: sil private [ossa] @${{.*}}17nestedClosureRead{{.*}}fU_ :
 // CHECK: bb0({{.*}}, [[PARAM:%[0-9]+]] : $*@callee_guaranteed @substituted <τ_0_0> () -> @out τ_0_0 for <Int>):
-// CHECK: load [take] [[PARAM]]{{ }}
-// CHECK: store {{.*}} to [init] [[PARAM]]{{ }}
+// CHECK: load [copy] [[PARAM]]{{ }}
+// CHECK-NOT: store {{.*}} to [init] [[PARAM]]{{ }}
 // CHECK-LABEL: } // end sil function '${{.*}}17nestedClosureRead{{.*}}fU_'
 func nestedClosureRead(_ stored: inout () -> Int) -> Int {
   withGenericInout(&stored) { (p: inout () -> Int) in
@@ -114,4 +113,71 @@ func unusedParam(_ stored: inout () -> Int) -> Int {
 // CHECK-LABEL: } // end sil function '${{.*}}12optionalRead{{.*}}fU_'
 func optionalRead(_ stored: inout (() -> Int)?) -> (() -> Int)? {
   withGenericInout(&stored) { $0 }
+}
+
+// An assignment inside a nested closure is a mutation.
+//
+// CHECK-LABEL: sil private [ossa] @${{.*}}18nestedClosureWrite{{.*}}fU_ :
+// CHECK: bb0({{.*}}, [[PARAM:%[0-9]+]] : $*@callee_guaranteed @substituted <τ_0_0> () -> @out τ_0_0 for <Int>, {{.*}}):
+// CHECK: load [take] [[PARAM]]{{ }}
+// CHECK: store {{.*}} to [init] [[PARAM]]{{ }}
+// CHECK-LABEL: } // end sil function '${{.*}}18nestedClosureWrite{{.*}}fU_'
+func nestedClosureWrite(_ stored: inout () -> Int, _ newValue: @escaping () -> Int) {
+  withGenericInout(&stored) { (p: inout () -> Int) in
+    let g = { p = newValue }
+    g()
+  }
+}
+
+// Calling the stored closure in place reads through the optional.
+//
+// CHECK-LABEL: sil private [ossa] @${{.*}}12optionalCall{{.*}}fU_ :
+// CHECK: bb0({{.*}}, [[PARAM:%[0-9]+]] : $*Optional<@callee_guaranteed @substituted <τ_0_0> () -> @out τ_0_0 for <Int>>):
+// CHECK: load [copy] [[PARAM]]{{ }}
+// CHECK-NOT: store {{.*}} to [init] [[PARAM]]{{ }}
+// CHECK-LABEL: } // end sil function '${{.*}}12optionalCall{{.*}}fU_'
+func optionalCall(_ stored: inout (() -> Int)?) -> Int? {
+  withGenericInout(&stored) { $0?() }
+}
+
+// So does a comparison with nil in an autoclosure.
+//
+// CHECK-LABEL: sil private [ossa] @${{.*}}15autoclosureRead{{.*}}fU_ :
+// CHECK: bb0({{.*}}, [[PARAM:%[0-9]+]] : $*Optional<@callee_guaranteed @substituted <τ_0_0> () -> @out τ_0_0 for <Int>>, {{.*}}):
+// CHECK: load [copy] [[PARAM]]{{ }}
+// CHECK-NOT: store {{.*}} to [init] [[PARAM]]{{ }}
+// CHECK-LABEL: } // end sil function '${{.*}}15autoclosureRead{{.*}}fU_'
+func autoclosureRead(_ stored: inout (() -> Int)?, _ flag: Bool) -> Bool {
+  withGenericInout(&stored) { flag && $0 != nil }
+}
+
+// Reading one element of an optional tuple is a read, assigning to it a
+// mutation.
+//
+// CHECK-LABEL: sil private [ossa] @${{.*}}16tupleElementRead{{.*}}fU_ :
+// CHECK-NOT: load [take]
+// CHECK-NOT: store {{.*}} to [init] %1{{ }}
+// CHECK-LABEL: } // end sil function '${{.*}}16tupleElementRead{{.*}}fU_'
+func tupleElementRead(_ stored: inout (() -> Int, Int)?) -> Int? {
+  withGenericInout(&stored) { $0?.1 }
+}
+
+// CHECK-LABEL: sil private [ossa] @${{.*}}17tupleElementWrite{{.*}}fU_ :
+// CHECK: load [take]
+// CHECK-LABEL: } // end sil function '${{.*}}17tupleElementWrite{{.*}}fU_'
+func tupleElementWrite(_ stored: inout (() -> Int, Int)?) {
+  withGenericInout(&stored) { $0?.1 = 1 }
+}
+
+// `consume` moves the value out: its operand is a load, but not a read.
+//
+// CHECK-LABEL: sil private [ossa] @${{.*}}10consumeUse{{.*}}fU_ :
+// CHECK: bb0({{.*}}, [[PARAM:%[0-9]+]] : $*Optional<@callee_guaranteed @substituted <τ_0_0> () -> @out τ_0_0 for <Int>>):
+// CHECK: load [take] [[PARAM]]{{ }}
+// CHECK-LABEL: } // end sil function '${{.*}}10consumeUse{{.*}}fU_'
+func consumeUse(_ stored: inout (() -> Int)?) {
+  withGenericInout(&stored) { (p: inout (() -> Int)?) -> () in
+    _ = consume p
+    fatalError()
+  }
 }
