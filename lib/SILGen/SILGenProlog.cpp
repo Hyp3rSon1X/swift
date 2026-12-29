@@ -205,11 +205,13 @@ struct WritebackReabstractedInoutCleanup final : Cleanup {
 /// Conservatively determine whether the body of the function or closure
 /// declaring \p pd contains anything that could mutate the parameter.
 ///
-/// Only a plain read — a DeclRefExpr immediately consumed by a LoadExpr,
-/// outside of any nested closure — is treated as non-mutating. Every other
-/// use (assignment, passing it inout again, a mutating member access, or any
-/// appearance inside a nested closure) counts as a potential mutation, as
-/// does any context whose body isn't available.
+/// Only a plain read is treated as non-mutating: a LoadExpr of the parameter
+/// or of a part of it that is reached through optionals and tuple elements,
+/// which are the only wrappers that keep a function type's abstraction
+/// difference. Reads in nested closures count as reads too. Every other use
+/// (assignment, passing it inout again, a mutating member access, consume)
+/// counts as a potential mutation, as does any context whose body isn't
+/// available.
 static bool mayMutateInoutParameterInBody(ParamDecl *pd) {
   BraceStmt *body = nullptr;
   auto *dc = pd->getDeclContext();
@@ -223,7 +225,23 @@ static bool mayMutateInoutParameterInBody(ParamDecl *pd) {
   class Walker final : public ASTWalker {
     ParamDecl *Param;
     llvm::SmallPtrSet<Expr *, 8> LoadedRefs;
-    unsigned ClosureDepth = 0;
+
+    /// The parameter reference that \p E reads from, or null.
+    DeclRefExpr *getProjectedRef(Expr *E) {
+      while (true) {
+        E = E->getSemanticsProvidingExpr();
+        if (auto *bind = dyn_cast<BindOptionalExpr>(E))
+          E = bind->getSubExpr();
+        else if (auto *force = dyn_cast<ForceValueExpr>(E))
+          E = force->getSubExpr();
+        else if (auto *elt = dyn_cast<TupleElementExpr>(E))
+          E = elt->getBase();
+        else
+          break;
+      }
+      auto *ref = dyn_cast<DeclRefExpr>(E);
+      return ref && ref->getDecl() == Param ? ref : nullptr;
+    }
 
   public:
     bool MayMutate = false;
@@ -235,32 +253,28 @@ static bool mayMutateInoutParameterInBody(ParamDecl *pd) {
     }
 
     PreWalkResult<Expr *> walkToExprPre(Expr *E) override {
-      if (isa<AbstractClosureExpr>(E))
-        ++ClosureDepth;
-
-      // Remember parameter references that are immediately loaded; those
-      // are the reads.
-      if (auto *load = dyn_cast<LoadExpr>(E)) {
-        if (ClosureDepth == 0)
-          if (auto *ref = dyn_cast<DeclRefExpr>(
-                  load->getSubExpr()->getSemanticsProvidingExpr()))
-            if (ref->getDecl() == Param)
-              LoadedRefs.insert(ref);
-      }
-
-      if (auto *ref = dyn_cast<DeclRefExpr>(E)) {
-        if (ref->getDecl() == Param &&
-            (ClosureDepth > 0 || !LoadedRefs.count(ref))) {
+      // `consume` moves the value out although its operand is a load.
+      if (auto *consume = dyn_cast<ConsumeExpr>(E)) {
+        auto *sub = consume->getSubExpr()->getSemanticsProvidingExpr();
+        if (auto *load = dyn_cast<LoadExpr>(sub))
+          sub = load->getSubExpr();
+        if (getProjectedRef(sub)) {
           MayMutate = true;
           return Action::Stop();
         }
       }
-      return Action::Continue(E);
-    }
 
-    PostWalkResult<Expr *> walkToExprPost(Expr *E) override {
-      if (isa<AbstractClosureExpr>(E))
-        --ClosureDepth;
+      // Remember parameter references that are loaded; those are the reads.
+      if (auto *load = dyn_cast<LoadExpr>(E))
+        if (auto *ref = getProjectedRef(load->getSubExpr()))
+          LoadedRefs.insert(ref);
+
+      if (auto *ref = dyn_cast<DeclRefExpr>(E)) {
+        if (ref->getDecl() == Param && !LoadedRefs.count(ref)) {
+          MayMutate = true;
+          return Action::Stop();
+        }
+      }
       return Action::Continue(E);
     }
   };
